@@ -1382,6 +1382,51 @@ pub fn remove_contained_reads_twin(
     debug_file_name: &str,
     args: &Cli,
 ) -> Vec<usize> {
+    remove_contained_reads_twin_inner(
+        query_indices,
+        ref_indices,
+        twin_reads,
+        first_iteration,
+        true,
+        temp_dir,
+        debug_file_name,
+        args,
+    )
+}
+
+/// As `remove_contained_reads_twin`, but without masking the most frequent k-mers. For a small
+/// read set of a single element, where nearly every k-mer is in nearly every read and the
+/// masking would remove exactly the k-mers that show containment. Writes no debug file.
+pub fn remove_contained_reads_twin_no_masking(
+    query_indices: Option<Vec<usize>>,
+    ref_indices: Option<Vec<usize>>,
+    twin_reads: &[TwinRead],
+    temp_dir: &PathBuf,
+    debug_file_name: &str,
+    args: &Cli,
+) -> Vec<usize> {
+    remove_contained_reads_twin_inner(
+        query_indices,
+        ref_indices,
+        twin_reads,
+        true,
+        false,
+        temp_dir,
+        debug_file_name,
+        args,
+    )
+}
+
+fn remove_contained_reads_twin_inner(
+    query_indices: Option<Vec<usize>>,
+    ref_indices: Option<Vec<usize>>,
+    twin_reads: &[TwinRead],
+    first_iteration: bool,
+    mask_frequent_kmers: bool,
+    temp_dir: &PathBuf,
+    debug_file_name: &str,
+    args: &Cli,
+) -> Vec<usize> {
     let start = std::time::Instant::now();
 
     let reads_to_index: Vec<usize> = if let Some(ref_indices) = ref_indices {
@@ -1448,7 +1493,9 @@ pub fn remove_contained_reads_twin(
                 acc
             });
 
-        if inverted_index_hashmap.len() < 5 {
+        // Without masking (a small read set of one element) even a handful of k-mers is used:
+        // skipping would report no outer reads at all.
+        if mask_frequent_kmers && inverted_index_hashmap.len() < 5 {
             continue;
         }
 
@@ -1457,7 +1504,11 @@ pub fn remove_contained_reads_twin(
             .map(|(_, v)| v.len())
             .collect::<Vec<_>>();
         kmer_to_count.sort_by(|a, b| b.cmp(&a));
-        let threshold = kmer_to_count[(kmer_to_count.len() / 100_000).max(1)];
+        let threshold = if mask_frequent_kmers {
+            kmer_to_count[(kmer_to_count.len() / 100_000).max(1)]
+        } else {
+            usize::MAX
+        };
         inverted_index_hashmap.retain(|_, v| v.len() < threshold);
 
         log::debug!(

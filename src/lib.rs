@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod concatemer;
 pub mod constants;
 pub mod graph;
 pub mod kmc;
