@@ -8,6 +8,7 @@ use flexi_logger::{DeferredNow, Duplicate, FileSpec, Record};
 use fxhash::FxHashMap;
 use fxhash::FxHashSet;
 use myloasm::cli;
+use myloasm::concatemer;
 use myloasm::constants::*;
 use myloasm::graph::GraphNode;
 use myloasm::kmc;
@@ -192,6 +193,29 @@ fn main() {
     get_seq_config.blunted = false;
     contig_graph.get_sequence_info(&twin_reads, &get_seq_config);
 
+    // Step 8.25: Find small circular elements that were lost because a tandem concatemer read
+    // contained all of their reads, and re-assemble them on a copy of their reads. Contigs and
+    // reads are not changed here; the circles are polished and merged in after step 10.
+    // The circles only enter the output in step 10.5, so there is nothing to do without polishing.
+    let concatemer_rescue = if !args.disable_concatemer_rescue && !args.no_polish {
+        let rescue_dir = Path::new(&args.output_dir).join("2-heavy_path_resolve");
+        std::fs::create_dir_all(&rescue_dir)
+            .expect("Could not create temp directory for concatemer rescue");
+        timer.measure("Step 8.25: concatemer_rescue", || {
+            concatemer::rescue_lost_concatemers(
+                &contig_graph,
+                &twin_read_container.twin_reads,
+                &kmer_info,
+                &rescue_dir,
+                &args,
+            )
+        })
+    } else {
+        None
+    };
+    let twin_reads = &twin_read_container.twin_reads;
+    let num_reads = twin_reads.len();
+
     // Step 8.5: Dereplicate small contigs
     log_memory_usage(true, "Dereplicating spurious contigs...");
     let mapping_dir = Path::new(&args.output_dir).join("3-mapping");
@@ -266,8 +290,15 @@ fn main() {
     });
     log::info!("Time elapsed for polishing is {:?}", start.elapsed());
 
+    let rescued_circles = match concatemer_rescue {
+        Some(rescue) => timer.measure("Step 10.5: polish_rescued_concatemers", || {
+            concatemer::polish_rescued_concatemers(rescue, &kmer_info, num_reads, &args)
+        }),
+        None => vec![],
+    };
+
     log::info!("Dereplicating polished contigs with skani...");
-    skani_dereplicate::dereplicate_with_skani(POLISHED_CONTIGS_NAME, &args);
+    skani_dereplicate::dereplicate_with_skani(POLISHED_CONTIGS_NAME, &rescued_circles, &args);
 
     let etc_dir = Path::new(&args.output_dir).join("misc");
     std::fs::create_dir_all(&etc_dir).expect("Could not create temp directory for misc files");

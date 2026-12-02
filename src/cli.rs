@@ -144,6 +144,18 @@ pub struct Cli {
     #[arg(long, default_value_t=false, help_heading = CLI_HEADINGS[2], hide = true)]
     pub no_snpmers: bool,
 
+    /// Disable rescue of small circular contigs lost to tandem concatemer reads (e.g. plasmid multimers)
+    #[arg(long, default_value_t = false, help_heading = CLI_HEADINGS[4], hide = true)]
+    pub disable_concatemer_rescue: bool,
+
+    /// Minimum number of reads recruited to a monomer before the concatemer rescue re-assembles it
+    #[arg(long, default_value_t = 10, help_heading = CLI_HEADINGS[4], hide = true)]
+    pub concatemer_min_reads: usize,
+
+    /// Also keep rescued circles that are only "circular-possibly" after polishing (lower depth; less confident)
+    #[arg(long, default_value_t = false, help_heading = CLI_HEADINGS[4], hide = true)]
+    pub concatemer_allow_possibly_circular: bool,
+
     /// Disable retrieval of small circular contigs represented by two-node cycles
     #[arg(long, default_value_t = false, help_heading = CLI_HEADINGS[4], hide = true)]
     pub disable_two_cycle_retrieval: bool,

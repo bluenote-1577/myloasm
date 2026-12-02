@@ -212,3 +212,52 @@ fn test_nanopore_basic_run_48kb_plasmid_fasta() -> Result<(), Box<dyn std::error
     println!("Contigs found: {:?}", contigs);
     Ok(())
 }
+
+/// A single read spanning >= 2 copies of a small plasmid contains every other read of it, so
+/// the plasmid used to vanish from the assembly. The concatemer rescue must recover the monomer.
+///
+/// The reads are simulated from a public 13,841 bp plasmid (CP149490.1): one read spanning it
+/// about four times, one about twice, and 48 single-copy reads, with ~1% errors.
+#[test]
+fn test_concatemer_read_does_not_hide_14kb_plasmid() -> Result<(), Box<dyn std::error::Error>> {
+    let test_input = Path::new("tests/reads/14kb_plas_concatemer.fq.gz");
+
+    let run = |extra_args: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
+        let temp_dir = TempDir::new()?;
+        let output_dir = temp_dir.path().join("output");
+        let mut cmd = Command::cargo_bin("myloasm")?;
+        cmd.arg(test_input.to_str().unwrap())
+            .arg("-o")
+            .arg(output_dir.to_str().unwrap())
+            .arg("-t")
+            .arg("4")
+            .args(extra_args);
+        cmd.assert().success();
+        Ok(fs::read_to_string(output_dir.join("assembly_primary.fa"))?)
+    };
+
+    let assembly = run(&[])?;
+    let headers: Vec<&str> = assembly.lines().filter(|l| l.starts_with('>')).collect();
+    assert_eq!(headers.len(), 1, "Expected 1 contig, found {:?}", headers);
+    assert!(
+        headers[0].contains("circular-yes"),
+        "Expected a circular contig, found {}",
+        headers[0]
+    );
+    let contig_length = assembly
+        .lines()
+        .filter(|l| !l.starts_with('>'))
+        .collect::<String>()
+        .len();
+    assert!(
+        contig_length > 13_700 && contig_length < 13_980,
+        "Expected the ~13.8 kb monomer, found {} bp",
+        contig_length
+    );
+
+    // Documents the failure being fixed: without the rescue nothing is assembled.
+    let assembly_without_rescue = run(&["--disable-concatemer-rescue"])?;
+    assert!(assembly_without_rescue.lines().all(|l| !l.starts_with('>')));
+
+    Ok(())
+}

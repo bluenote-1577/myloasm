@@ -1279,6 +1279,29 @@ pub fn id_est(shared_minimizers: usize, diff_snpmers: usize, c: u64, large_indel
     return id_est;
 }
 
+/// Sketch every unitig of the graph as a `TwinRead`, keyed by node id.
+pub fn unitigs_to_twin_reads(
+    unitig_graph: &unitig::UnitigGraph,
+    kmer_info: &KmerGlobalInfo,
+    args: &Cli,
+) -> FxHashMap<usize, TwinRead> {
+    let mut snpmer_set = FxHashSet::default();
+    for snpmer_i in kmer_info.snpmer_info.iter() {
+        let k = args.kmer_size as usize;
+        let snpmer1 = snpmer_i.split_kmer as u64 | ((snpmer_i.mid_bases[0] as u64) << (k - 1));
+        let snpmer2 = snpmer_i.split_kmer as u64 | ((snpmer_i.mid_bases[1] as u64) << (k - 1));
+        snpmer_set.insert(snpmer1);
+        snpmer_set.insert(snpmer2);
+    }
+    unitigs_to_tr(
+        unitig_graph,
+        &snpmer_set,
+        &kmer_info.solid_kmers,
+        &kmer_info.high_freq_kmers,
+        args,
+    )
+}
+
 fn unitigs_to_tr(
     unitig_graph: &unitig::UnitigGraph,
     snpmer_set: &FxHashSet<Kmer64>,
@@ -1402,7 +1425,20 @@ pub fn map_reads_to_outer_reads_efficient(
     args: &Cli,
     break_chimeras: bool,
 ) -> Vec<SplitReadPlan> {
+    map_reads_to_outer_reads_subset(outer_read_indices, twin_reads, None, args, break_chimeras)
+}
+
+/// As `map_reads_to_outer_reads_efficient`, but only the reads in `query_reads` (if given) are
+/// mapped. Used for local re-assembly of a small read set.
+pub fn map_reads_to_outer_reads_subset(
+    outer_read_indices: &[usize],
+    twin_reads: &[TwinRead],
+    query_reads: Option<&FxHashSet<usize>>,
+    args: &Cli,
+    break_chimeras: bool,
+) -> Vec<SplitReadPlan> {
     let debug = false;
+    let num_query_reads = query_reads.map_or(twin_reads.len(), |query| query.len());
     use crate::map_processing::{compute_coverage_stats, cov_mapping_breakpoints};
 
     let split_plans = Mutex::new(vec![]);
@@ -1415,7 +1451,7 @@ pub fn map_reads_to_outer_reads_efficient(
 
     log::info!(
         "Mapping {} reads to {} outer reads. Building hash table... ",
-        twin_reads.len(),
+        num_query_reads,
         outer_read_indices.len()
     );
     log::debug!(
@@ -1446,6 +1482,9 @@ pub fn map_reads_to_outer_reads_efficient(
         let counter = Mutex::new(0);
 
         twin_reads.par_iter().enumerate().for_each(|(rid, read)| {
+            if query_reads.is_some_and(|query| !query.contains(&rid)) {
+                return;
+            }
             let mut tr_options = CompareTwinReadOptions::default();
             tr_options.double_gap = 1500;
             tr_options.force_query_nonoverlap = true;
@@ -1470,20 +1509,20 @@ pub fn map_reads_to_outer_reads_efficient(
                 log::debug!(
                     "Processed {} reads / {} ...",
                     *counter.lock().unwrap(),
-                    twin_reads.len()
+                    num_query_reads
                 );
                 log_memory_usage(false, "100k reads mapped");
             }
 
             let num_mapped = *counter.lock().unwrap();
-            if num_mapped % (twin_reads.len() / 10).max(1) == 0 {
-                let mapping_progress = (num_mapped as f64 / twin_reads.len() as f64) * 100.;
+            if num_mapped % (num_query_reads / 10).max(1) == 0 {
+                let mapping_progress = (num_mapped as f64 / num_query_reads as f64) * 100.;
                 let dbgstring = format!(
                     "Mapping batch {}/{}: Processed {} / {} ({}%) of reads...",
                     batch_index + 1,
                     outer_read_chunks.len(),
                     num_mapped,
-                    twin_reads.len(),
+                    num_query_reads,
                     mapping_progress.round()
                 );
                 log_memory_usage(true, &dbgstring);
@@ -2169,7 +2208,7 @@ pub fn map_reads_to_unitigs(
 
     let chunk_size = tr_unitigs.len();
     let tr_unitig_keys: Vec<usize> = tr_unitigs.keys().cloned().collect();
-    let num_chunks = (tr_unitig_keys.len() + chunk_size - 1) / chunk_size.max(1);
+    let num_chunks = tr_unitig_keys.len().div_ceil(chunk_size.max(1));
     for (chunk_idx, key_chunk) in tr_unitig_keys.chunks(chunk_size.max(1)).enumerate() {
         let tr_chunk: FxHashMap<usize, &TwinRead> =
             key_chunk.iter().map(|k| (*k, &tr_unitigs[k])).collect();
@@ -2517,7 +2556,7 @@ pub fn map_reads_to_unitigs(
 
         *counter.lock().unwrap() += 1;
         let count = *counter.lock().unwrap();
-        if count % (num_reads / 10) == 0{
+        if count % (num_reads / 10).max(1) == 0{
             log::info!("Mapped {:.0}% of reads back to contigs", count as f64 / num_reads as f64 * 100.);
         }
         });

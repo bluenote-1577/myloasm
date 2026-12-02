@@ -39,7 +39,9 @@ fn is_shallow_copy_of_deep_circular(
     }
 }
 
-pub fn dereplicate_with_skani(polished_fasta: &str, args: &Cli) {
+/// `rescued_circles` are the names (`u<number>ctg`) of the circles added by the concatemer
+/// rescue; see the duplicate rule below.
+pub fn dereplicate_with_skani(polished_fasta: &str, rescued_circles: &[String], args: &Cli) {
     let initial_fasta_path = Path::new(args.output_dir.as_str()).join(polished_fasta);
     assert!(initial_fasta_path.exists());
 
@@ -170,8 +172,27 @@ pub fn dereplicate_with_skani(polished_fasta: &str, args: &Cli) {
                     length_id_query
                 };
 
-                if smaller.0 < 150_000. {
-                    duplicate_indices.insert(smaller.1, (larger.2, ani_result));
+                // A circle from the concatemer rescue is not filed as a duplicate of a contig
+                // that is shallower than it: such a contig is not where the element lives but,
+                // typically, a chimeric read that fuses a copy of it to other sequence.
+                let rescued_and_deeper = rescued_circles
+                    .iter()
+                    .any(|name| smaller.2.starts_with(name.as_str()))
+                    && matches!(
+                        (contig_depth(smaller.2), contig_depth(larger.2)),
+                        (Some(smaller_depth), Some(larger_depth)) if smaller_depth > larger_depth
+                    );
+                // If the shallower contig is no more than a copy of the circle (both align
+                // almost completely), it is the duplicate.
+                let same_element = ani_result.align_fraction_query > 0.90
+                    && ani_result.align_fraction_ref > 0.90;
+                if smaller.0 < 150_000. && (!rescued_and_deeper || same_element) {
+                    let (duplicate, kept) = if rescued_and_deeper {
+                        (larger, smaller)
+                    } else {
+                        (smaller, larger)
+                    };
+                    duplicate_indices.insert(duplicate.1, (kept.2, ani_result));
                     contig_name_to_id_map.insert(ani_result.query_contig.clone(), query_id);
                     contig_name_to_id_map.insert(ani_result.ref_contig.clone(), ref_id);
                 }
